@@ -23,10 +23,18 @@ local NUM_RADIUS = 0.77     -- distance of the numerals' centres from the dial c
 local HOUR_LEN   = 0.70
 local MIN_LEN    = 0.94
 local SEC_LEN    = 0.90     -- seconds hand length, relative to the seconds dial radius
+-- hour / minute hand centre hub
+local HUB_SIZE   = 0.045    -- radius of the centre disc (was 0.026)
+local AXIS_SIZE  = 0.016    -- radius of the darker axis seen in the middle of the disc
+-- arrow (lance) tip of the hour and minute hands: 1 = thin as before, larger = thicker
+local HOUR_TIP   = 2.4
+local MIN_TIP    = 2.4
 -- main minute track
-local MIN_TICK   = 0.022    -- tick length = gap between the two rings
+local MIN_TICK   = 0.022    -- length of the minute ticks
+local MIN_TRI    = 0.040    -- height of the hour triangles; the inner ring is drawn at
+                            --   their tips (so the ring is MIN_TRI inside the outer ring)
 -- seconds dial  (ticks, numerals and hand all scale with SEC_DIAL_SIZE)
-local SEC_DIAL_SIZE  = 0.30   -- seconds dial radius, relative to the main dial radius
+local SEC_DIAL_SIZE  = 0.20   -- seconds dial radius, relative to the main dial radius
 local SEC_DIAL_POS   = 0.36   -- distance of its centre above the main centre
 local SEC_HAND_WIDTH = 1.0    -- seconds hand thickness / moon size multiplier
 local SEC_NUM_SIZE = 0.054  -- size of the 10..60 numerals
@@ -36,20 +44,39 @@ local SEC_TICK5    = 0.090  -- long ticks at 5, 15, 25 ... s
 local MAKER      = "L. LEROY & C"
 local MAKER_SUP  = "ie"
 local CITY       = "PARIS"
-local TEXT_TRACK = 0.20     -- letter spacing of the signature
+local TEXT_TRACK = 0.10     -- letter spacing of the signature
 -- colours & finish
 local INK        = {0.10, 0.09, 0.08}
-local DIAL_IN    = {0.90, 0.88, 0.83}   -- old silvering, centre
-local DIAL_OUT   = {0.76, 0.73, 0.67}   -- old silvering, rim
+local DIAL_IN    = {0.80, 0.78, 0.73}   -- old silvering, centre
+local DIAL_OUT   = {0.66, 0.63, 0.57}   -- old silvering, rim
 local WEATHER    = 1.0      -- dial ageing: 0 = pristine, 1 = normal wear, 2 = heavily aged
-local BEZEL_WEAR = 0.25     -- tarnish on the brass bezel (0 = mirror polish)
+local BEZEL_WEAR = 0.5     -- tarnish on the brass bezel (0 = mirror polish)
+local LIGHT_MODE = "day"    -- "day": the light travels around the bezel with the time of day
+                            --        (from the left at 06:00, overhead at noon, right at 18:00)
+                            -- "fixed": always from LIGHT_FIXED
+local LIGHT_FIXED = 225     -- degrees, for "fixed" (225 = top-left, 270 = top, 315 = top-right)
+local LIGHT_STEP  = 5       -- minutes between two re-renderings of the dial (day mode)
+local BEZEL_SMUDGE = 0.0034  -- soft skirt of the mirror lines, fraction of the bezel radius:
+                            --   0 = hard line, 0.014 = soft smudge, 0.03 = very diffuse
+local BEZEL_TAPER  = 0.45   -- how much of each line's length fades out at both ends
+                            --   (0 = abrupt ends, 0.5 = fades along its whole length)
 local BEZEL_GLINT = 1.0     -- strength of the mirror-like reflection lines (0 = none)
-local GLASS      = 0.10     -- crystal reflection strength (0 = none)
+local GLASS      = 0.20     -- crystal reflection strength (0 = none)
 -- ============================================
 
 local PI2 = 2 * math.pi
 local ROMAN = {"I","II","III","IIII","V","VI","VII","VIII","IX","X","XI","XII"}
 local STATIC, STATIC_W, STATIC_H = nil, 0, 0
+local LIGHT = 5 * math.pi / 4          -- direction the light comes from (cairo angle, y down)
+local SHX, SHY = .707, .707            -- shadow direction (opposite of the light)
+
+-- light direction for the current time
+local function light_angle(t)
+    if LIGHT_MODE ~= "day" then return math.rad(LIGHT_FIXED) end
+    local m = (t.hour * 60 + t.min)
+    m = math.floor(m / LIGHT_STEP) * LIGHT_STEP
+    return math.pi + (m / 60 - 6) / 24 * PI2
+end
 
 local function rgb(cr, c, a) cairo_set_source_rgba(cr, c[1], c[2], c[3], a or 1) end
 local function circle(cr, x, y, r) cairo_new_sub_path(cr); cairo_arc(cr, x, y, r, 0, PI2) end
@@ -254,18 +281,61 @@ local function conic_ring(cr, cx, cy, r1, r2, phase, n)
 end
 
 -- thin, interrupted full-bright (or dark) circle: mirror reflection of the room
+-- Soft "smudge" arc.  The line has a flat bright core (width) and a Gaussian skirt
+-- (BEZEL_SMUDGE) that melts into the brass underneath, and its two ends fade out along
+-- the circle (BEZEL_TAPER).  It is built from small overlapping wedges added together
+-- (ADD operator), so there are no seams and nothing looks like a stroked line.
+local function soft_arc(cr, cx, cy, r, a0, a1, width, c, alpha)
+    local len = a1 - a0
+    local hw = width * .5 + BEZEL_SMUDGE * r              -- half-width including the skirt
+    local core = (width * .5) / hw
+    local g = cairo_pattern_create_radial(cx, cy, r - hw, cx, cy, r + hw)
+    for i = 0, 20 do
+        local x = math.abs(i / 10 - 1)                    -- 0 on the ring, 1 at the outer edges
+        local v = 1
+        if x > core then v = math.max(0, math.exp(-(((x - core) / (1 - core)) ^ 2) * 3.5) - .03) end
+        cairo_pattern_add_color_stop_rgba(g, i / 20, c[1], c[2], c[3], v)
+    end
+    local n = math.max(6, math.ceil(len / .007))
+    local step = len / n
+    -- fade length along the circle: BEZEL_TAPER of the arc, but never shorter than the
+    -- soft skirt itself (otherwise the ends look cut off while the sides look soft)
+    local fade = 0
+    if BEZEL_TAPER > 0 then fade = math.min(len / 2, math.max(BEZEL_TAPER * len, 3 * hw / r)) end
+    cairo_push_group(cr)
+    cairo_set_operator(cr, CAIRO_OPERATOR_ADD)
+    for i = 0, n do
+        local u = i / n
+        local W = 1
+        if fade > 0 then
+            local e = math.min(u, 1 - u) * len / fade
+            if e < 1 then W = e * e * (3 - 2 * e) end     -- smoothstep fade at both ends
+        end
+        if W > .002 then
+            local ai = a0 + i * step
+            cairo_save(cr)
+            cairo_new_path(cr)
+            cairo_arc(cr, cx, cy, r + hw, ai - step, ai + step)
+            cairo_arc_negative(cr, cx, cy, r - hw, ai + step, ai - step)
+            cairo_close_path(cr); cairo_clip(cr)
+            cairo_set_source(cr, g); cairo_paint_with_alpha(cr, alpha * W * .5)   -- 2 wedges overlap
+            cairo_restore(cr)
+        end
+    end
+    cairo_pattern_destroy(g)
+    cairo_pop_group_to_source(cr); cairo_paint(cr)
+end
+
 local function glints(cr, cx, cy, r, phase, width, bright)
     if BEZEL_GLINT <= 0 then return end
-    cairo_set_line_width(cr, width)
     cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND)
     local a = rnd(0, .3)
     while a < PI2 do
         local len, gap = rnd(.04, .45), rnd(.03, .22)
         local k = .5 + .5 * math.cos(2 * (a + len / 2 - phase))   -- strongest where the ring is lit
         if k > .2 then
-            if bright then cairo_set_source_rgba(cr, 1, 1, .97, math.min(1, (.30 + .70 * k) * BEZEL_GLINT))
-            else cairo_set_source_rgba(cr, .12, .07, .02, math.min(1, (.20 + .45 * k) * BEZEL_GLINT)) end
-            cairo_arc(cr, cx, cy, r, a, a + len); cairo_stroke(cr)
+            if bright then soft_arc(cr, cx, cy, r, a, a + len, width, {1, 1, .97}, math.min(1, (.30 + .70 * k) * BEZEL_GLINT))
+            else soft_arc(cr, cx, cy, r, a, a + len, width, {.12, .07, .02}, math.min(1, (.20 + .45 * k) * BEZEL_GLINT)) end
         end
         a = a + len + gap
     end
@@ -279,12 +349,12 @@ end
 
 ---------------------------------------------------------------- case
 local function draw_case(cr, cx, cy, R, rd)
-    local s = stops(cairo_pattern_create_radial(cx + 3, cy + 5, R * .9, cx + 3, cy + 5, R + 7),
+    local ox, oy = SHX * 5.8, SHY * 5.8                -- case shadow falls away from the light
+    local s = stops(cairo_pattern_create_radial(cx + ox, cy + oy, R * .9, cx + ox, cy + oy, R + 7),
         {{0, 0, 0, 0, .45}, {1, 0, 0, 0, 0}})
     cairo_set_source(cr, s); circle(cr, cx, cy, R + 7); cairo_fill(cr); cairo_pattern_destroy(s)
 
     -- polished brass, shaded around the ring
-    local LIGHT = 5 * math.pi / 4                      -- light from the top-left
     conic_ring(cr, cx, cy, R * .94, R, LIGHT)
 
     cairo_save(cr)
@@ -316,12 +386,12 @@ local function draw_case(cr, cx, cy, R, rd)
     for k = 0, 3 do
         cairo_set_line_width(cr, R * (.035 - k * .008))
         cairo_set_source_rgba(cr, 1, .99, .93, .10 + k * .10)
-        cairo_arc(cr, cx, cy, R * .965, math.rad(195 + k * 6), math.rad(255 - k * 6)); cairo_stroke(cr)
+        cairo_arc(cr, cx, cy, R * .965, LIGHT - .52 + k * .10, LIGHT + .52 - k * .10); cairo_stroke(cr)
     end
     for k = 0, 2 do
         cairo_set_line_width(cr, R * (.025 - k * .007))
         cairo_set_source_rgba(cr, 1, .97, .88, .06 + k * .06)
-        cairo_arc(cr, cx, cy, R * .965, math.rad(20 + k * 5), math.rad(55 - k * 5)); cairo_stroke(cr)
+        cairo_arc(cr, cx, cy, R * .965, LIGHT - math.pi - .30 + k * .09, LIGHT - math.pi + .30 - k * .09); cairo_stroke(cr)
     end
     cairo_set_line_cap(cr, CAIRO_LINE_CAP_BUTT)
     -- mirror reflections: thin interrupted bright lines, plus a dark one
@@ -332,10 +402,10 @@ local function draw_case(cr, cx, cy, R, rd)
     cairo_restore(cr)
 
     -- inner lip
-    conic_ring(cr, cx, cy, R * .915, R * .945, math.pi / 4)   -- faces inward: lit from the opposite side
+    conic_ring(cr, cx, cy, R * .915, R * .945, LIGHT - math.pi)   -- faces inward: lit from the opposite side
     cairo_set_source_rgba(cr, .15, .09, .02, .6); cairo_set_line_width(cr, 1)
     circle(cr, cx, cy, R * .945); cairo_stroke(cr)
-    glints(cr, cx, cy, R * .932, math.pi / 4, math.max(1, R * .004), true)
+    glints(cr, cx, cy, R * .932, LIGHT - math.pi, math.max(1, R * .004), true)
     cairo_set_source_rgba(cr, .15, .10, .04, .9); circle(cr, cx, cy, R * .915); cairo_fill(cr)
 end
 
@@ -396,12 +466,12 @@ local function draw_printing(cr, cx, cy, rd)
     -- minute track
     local r0 = rd * .95
     cairo_set_line_width(cr, w); circle(cr, cx, cy, r0); cairo_stroke(cr)
-    circle(cr, cx, cy, r0 - rd * MIN_TICK); cairo_stroke(cr)          -- inner ring
+    circle(cr, cx, cy, r0 - rd * MIN_TRI); cairo_stroke(cr)           -- inner ring, touching the triangle tips
     ticks(cr, cx, cy, r0, 60, 5, rd * MIN_TICK, rd * MIN_TICK, w * .7, w * .7)
     for i = 0, 11 do
         cairo_save(cr); cairo_translate(cr, cx, cy); cairo_rotate(cr, i * PI2 / 12)
         cairo_move_to(cr, -rd * .016, -r0); cairo_line_to(cr, rd * .016, -r0)
-        cairo_line_to(cr, 0, -r0 + rd * .040); cairo_close_path(cr); cairo_fill(cr)
+        cairo_line_to(cr, 0, -r0 + rd * MIN_TRI); cairo_close_path(cr); cairo_fill(cr)
         cairo_restore(cr)
     end
 
@@ -433,7 +503,9 @@ local function draw_printing(cr, cx, cy, rd)
         local rr = sr - rd * k * (SEC_TICK + SEC_NUM_SIZE * .7)
         cairo_save(cr)                                              -- oriented like the ticks
         cairo_translate(cr, sx, sy); cairo_rotate(cr, a)
-        text_tracked(cr, tostring(s), 0, -rr, rd * SEC_NUM_SIZE * k, -.04, .80, 1.10)
+        cairo_translate(cr, 0, -rr)
+        if s > 15 and s < 45 then cairo_rotate(cr, math.pi) end     -- 20, 30, 40: keep readable
+        text_tracked(cr, tostring(s), 0, 0, rd * SEC_NUM_SIZE * k, -.04, .80, 1.10)
         cairo_restore(cr)
     end
 
@@ -462,6 +534,22 @@ local function build_static(W, H)
 end
 
 ---------------------------------------------------------------- hands
+-- centre hub of the hour/minute hands: blued steel disc with a darker recessed axis
+local function hub(cr, x, y, r, ra)
+    cairo_set_source_rgba(cr, 0, 0, 0, .35)
+    circle(cr, x + SHX * r * .2, y + SHY * r * .2, r); cairo_fill(cr)           -- shadow
+    local g = stops(cairo_pattern_create_radial(x - r * .35, y - r * .35, r * .1, x, y, r),
+        {{0, .45, .55, .82}, {.45, .15, .22, .50}, {1, .03, .04, .13}})
+    cairo_set_source(cr, g); circle(cr, x, y, r); cairo_fill(cr); cairo_pattern_destroy(g)
+    cairo_set_source_rgba(cr, .65, .75, .98, .35); cairo_set_line_width(cr, math.max(.8, r * .06))
+    circle(cr, x, y, r * .95); cairo_stroke(cr)                                -- polished edge
+    local a = stops(cairo_pattern_create_radial(x + ra * .25, y + ra * .25, 0, x, y, ra),
+        {{0, .0, .0, .03}, {1, .02, .02, .08}})
+    cairo_set_source(cr, a); circle(cr, x, y, ra); cairo_fill(cr); cairo_pattern_destroy(a)   -- axis
+    cairo_set_source_rgba(cr, .55, .65, .95, .30); cairo_set_line_width(cr, math.max(.6, ra * .12))
+    circle(cr, x, y, ra); cairo_stroke(cr)
+end
+
 local function cap(cr, x, y, r)
     local g = stops(cairo_pattern_create_radial(x - r * .3, y - r * .3, 0, x, y, r),
         {{0, .36, .44, .70}, {1, .04, .05, .16}})
@@ -473,7 +561,8 @@ end
 -- rr moon radius, tail = counterweight distance (nil = none), sh shadow offset.
 -- The moon's hole is eccentric, shifted toward the tip: thin rim at the top,
 -- heavy crescent at the bottom, as on genuine "pomme" hands.
-local function breguet(cr, cx, cy, ang, L, w, rpos, rr, tail, sh)
+local function breguet(cr, cx, cy, ang, L, w, rpos, rr, tail, sh, tip)
+    tip = tip or 1                      -- arrow-tip thickness multiplier (1 = thin)
     local rc = L * rpos
     cairo_save(cr)
     cairo_translate(cr, cx, cy); cairo_rotate(cr, ang)
@@ -492,9 +581,15 @@ local function breguet(cr, cx, cy, ang, L, w, rpos, rr, tail, sh)
         circle(cr, 0, tail, w * 2.0); cairo_fill(cr)
     end
     circle(cr, 0, -rc, rr); cairo_fill(cr)                               -- moon
-    cairo_move_to(cr, -w * .55, -rc - rr * .85)                          -- lance tip
-    cairo_curve_to(cr, -w * .45, -rc - rr * .85 - (L - rc - rr) * .5, -w * .1, -L * .99, 0, -L)
-    cairo_curve_to(cr, w * .1, -L * .99, w * .45, -rc - rr * .85 - (L - rc - rr) * .5, w * .55, -rc - rr * .85)
+    -- arrow (lance) tip: starts inside the moon's rim with half-width bw, swells slightly,
+    -- then tapers to the point.  bw = w * .55 * tip  -> change HOUR_TIP / MIN_TIP to thicken it;
+    -- the .35 / .30 factors below shape the swelling and the taper.
+    local bw = w * .55 * tip
+    local yb = -rc - rr * .85
+    local Lt = L + yb                                                    -- length of the tip
+    cairo_move_to(cr, -bw, yb)
+    cairo_curve_to(cr, -bw * 1.15, yb - Lt * .35, -bw * .45, -L + Lt * .30, 0, -L)
+    cairo_curve_to(cr, bw * .45, -L + Lt * .30, bw * 1.15, yb - Lt * .35, bw, yb)
     cairo_close_path(cr); cairo_fill(cr)
     circle(cr, 0, 0, w * 2.4); cairo_fill(cr)                            -- boss
     cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR)
@@ -504,7 +599,7 @@ local function breguet(cr, cx, cy, ang, L, w, rpos, rr, tail, sh)
     local mask = cairo_pop_group(cr)
 
     cairo_save(cr)
-    cairo_rotate(cr, -ang); cairo_translate(cr, sh, sh * 1.4); cairo_rotate(cr, ang)
+    cairo_rotate(cr, -ang); cairo_translate(cr, SHX * sh * 1.7, SHY * sh * 1.7); cairo_rotate(cr, ang)
     cairo_set_source_rgba(cr, 0, 0, 0, .30); cairo_mask(cr, mask)
     cairo_restore(cr)
 
@@ -522,10 +617,11 @@ local function glass(cr, cx, cy, rd)
     cairo_set_source(cr, s); circle(cr, cx, cy, rd); cairo_fill(cr); cairo_pattern_destroy(s)
     if GLASS <= 0 then return end
     cairo_save(cr); circle(cr, cx, cy, rd); cairo_clip(cr)
-    local g = stops(cairo_pattern_create_linear(cx - rd, cy - rd, cx, cy),
+    cairo_translate(cr, cx, cy); cairo_rotate(cr, LIGHT - 5 * math.pi / 4)
+    local g = stops(cairo_pattern_create_linear(-rd, -rd, 0, 0),
         {{0, 1, 1, 1, GLASS}, {1, 1, 1, 1, 0}})
     cairo_set_source(cr, g)
-    cairo_save(cr); cairo_translate(cr, cx - rd * .25, cy - rd * .35); cairo_scale(cr, 1, .75)
+    cairo_save(cr); cairo_translate(cr, -rd * .25, -rd * .35); cairo_scale(cr, 1, .75)
     circle(cr, 0, 0, rd * .85); cairo_restore(cr)
     cairo_fill(cr); cairo_pattern_destroy(g)
     cairo_restore(cr)
@@ -537,7 +633,10 @@ function conky_draw_clock()
     local W, H = conky_window.width, conky_window.height
     if W < 50 or H < 50 then return end
 
-    if not STATIC or STATIC_W ~= W or STATIC_H ~= H then
+    local t = os.date("*t")
+    local L = light_angle(t)
+    if not STATIC or STATIC_W ~= W or STATIC_H ~= H or L ~= LIGHT then
+        LIGHT, SHX, SHY = L, -math.cos(L), -math.sin(L)
         if STATIC then cairo_surface_destroy(STATIC) end
         STATIC, STATIC_W, STATIC_H = build_static(W, H), W, H
     end
@@ -550,15 +649,14 @@ function conky_draw_clock()
     cairo_set_source_surface(cr, STATIC, 0, 0); cairo_paint(cr)
 
     local cx, cy, R, rd = geometry(W, H)
-    local t = os.date("*t")
     local sx, sy, sr, k = sec_geom(cx, cy, rd)
     local hw = k * SEC_HAND_WIDTH
 
     breguet(cr, sx, sy, t.sec / 60 * PI2, sr * SEC_LEN, rd * .005 * hw, .72, rd * .018 * hw, sr * .28, rd * .006)
     cap(cr, sx, sy, rd * .012 * hw)
-    breguet(cr, cx, cy, ((t.hour % 12) + t.min / 60) / 12 * PI2, rd * HOUR_LEN, rd * .012, .80, rd * .044, nil, rd * .012)
-    breguet(cr, cx, cy, (t.min + t.sec / 60) / 60 * PI2, rd * MIN_LEN, rd * .010, .88, rd * .036, nil, rd * .014)
-    cap(cr, cx, cy, rd * .026)
+    breguet(cr, cx, cy, ((t.hour % 12) + t.min / 60) / 12 * PI2, rd * HOUR_LEN, rd * .012, .80, rd * .044, nil, rd * .012, HOUR_TIP)
+    breguet(cr, cx, cy, (t.min + t.sec / 60) / 60 * PI2, rd * MIN_LEN, rd * .010, .88, rd * .036, nil, rd * .014, MIN_TIP)
+    hub(cr, cx, cy, rd * HUB_SIZE, rd * AXIS_SIZE)
 
     glass(cr, cx, cy, rd)
 
