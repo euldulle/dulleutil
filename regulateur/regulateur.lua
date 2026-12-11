@@ -654,7 +654,7 @@ function conky_draw_clock()
 
     breguet(cr, sx, sy, t.sec / 60 * PI2, sr * SEC_LEN, rd * .005 * hw, .72, rd * .018 * hw, sr * .28, rd * .006)
     cap(cr, sx, sy, rd * .012 * hw)
-    breguet(cr, cx, cy, ((t.hour % 12) + t.min / 60) / 12 * PI2, rd * HOUR_LEN, rd * .012, .80, rd * .044, nil, rd * .012, HOUR_TIP)
+    breguet(cr, cx, cy, ((t.hour % 12) + (t.min + t.sec / 60) / 60) / 12 * PI2, rd * HOUR_LEN, rd * .012, .80, rd * .044, nil, rd * .012, HOUR_TIP)
     breguet(cr, cx, cy, (t.min + t.sec / 60) / 60 * PI2, rd * MIN_LEN, rd * .010, .88, rd * .036, nil, rd * .014, MIN_TIP)
     hub(cr, cx, cy, rd * HUB_SIZE, rd * AXIS_SIZE)
 
