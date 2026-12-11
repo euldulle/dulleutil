@@ -1,0 +1,48 @@
+-- Régulateur : L. Leroy & Cie style regulator clock (Conky + Lua/Cairo)
+
+-- Window geometry, X11 style:  WIDTHxHEIGHT+X+Y
+--   +X = from the left edge,  -X = from the right edge
+--   +Y = from the top edge,   -Y = from the bottom edge
+-- Default below; override at launch with the REGULATEUR_GEOMETRY variable:
+--   REGULATEUR_GEOMETRY=500x500+120+80 conky -c ~/.config/conky/regulateur/regulateur.conkyrc
+local GEOMETRY = os.getenv("REGULATEUR_GEOMETRY") or "440x440-40+60"
+
+local w, h, sx, x, sy, y = GEOMETRY:match("^(%d+)x(%d+)([+-])(%d+)([+-])(%d+)$")
+if not w then
+    w, h = GEOMETRY:match("^(%d+)x(%d+)$")          -- size only
+    sx, x, sy, y = "-", 40, "+", 60
+end
+w, h = tonumber(w) or 440, tonumber(h) or 440
+local align = (sy == "-" and "bottom" or "top") .. "_" .. (sx == "-" and "right" or "left")
+
+conky.config = {
+    own_window             = true,
+    own_window_type        = 'normal',
+    own_window_hints       = 'undecorated,below,sticky,skip_taskbar,skip_pager',
+    own_window_class       = 'Conky',
+    own_window_title       = 'regulateur',
+    own_window_transparent = true,
+    own_window_argb_visual = true,
+    own_window_argb_value  = 0,
+    double_buffer          = true,
+
+    minimum_width  = w,
+    minimum_height = h,
+    maximum_width  = w,
+    alignment      = align,
+    gap_x          = tonumber(x),
+    gap_y          = tonumber(y),
+
+    update_interval = 0.5,
+
+    draw_borders  = false,
+    draw_outline  = false,
+    draw_shades   = false,
+    border_width  = 0,
+    use_xft       = true,
+
+    lua_load           = '~/.config/conky/regulateur/regulateur.lua',
+    lua_draw_hook_post = 'draw_clock',
+}
+
+conky.text = [[]]

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Encoding=UTF-8
+Version=0.9.4
+Type=Application
+Name=leroy
+Comment=clock
+Exec=sh -c "sleep 5; TZ=Europe/Paris conky -c ~/.config/conky/regulateur/regulateur.conkyrc"
+OnlyShowIn=XFCE;
+RunHook=0
+StartupNotify=false
+Terminal=false
+Hidden=false
+
