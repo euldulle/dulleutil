@@ -1,15 +1,25 @@
 -- Régulateur : L. Leroy & Cie style regulator clock (Conky + Lua/Cairo)
 
--- Window geometry, X11 style:  WIDTHxHEIGHT+X+Y
---   +X = from the left edge,  -X = from the right edge
---   +Y = from the top edge,   -Y = from the bottom edge
--- Default below; override at launch with the REGULATEUR_GEOMETRY variable:
---   REGULATEUR_GEOMETRY=500x500+120+80 conky -c ~/.config/conky/regulateur/regulateur.conkyrc
-local GEOMETRY = os.getenv("REGULATEUR_GEOMETRY") or "440x440-40+60"
+-- Window geometry, X11 style, plus an optional monitor:  WIDTHxHEIGHT+X+Y@MONITOR
+--   +X = from the left edge,  -X = from the right edge   (of that monitor)
+--   +Y = from the top edge,   -Y = from the bottom edge  (of that monitor)
+--   @N = monitor number, counted from 0 in the order of `xrandr --listmonitors`
+--        (leave it out for the first monitor)
+-- Examples:  440x440-40+60        top right of the first monitor
+--            440x440+100+80@1     second monitor, 100 px from its left, 80 px from its top
+-- Override at launch with the REGULATEUR_GEOMETRY variable:
+--   REGULATEUR_GEOMETRY=500x500+120+80@1 conky -c ~/.config/conky/regulateur/regulateur.conkyrc
+local GEOMETRY = os.getenv("REGULATEUR_GEOMETRY") or "604x604+1316+0@1"
 
-local w, h, sx, x, sy, y = GEOMETRY:match("^(%d+)x(%d+)([+-])(%d+)([+-])(%d+)$")
+-- Window layer: "above" = always on top (default), "below" = behind other windows
+--   REGULATEUR_LAYER=below conky -c ...
+local LAYER = os.getenv("REGULATEUR_LAYER") or "above"
+
+local monitor = GEOMETRY:match("@(%d+)%s*$")
+local geom = (GEOMETRY:gsub("@%d+%s*$", ""))
+local w, h, sx, x, sy, y = geom:match("^(%d+)x(%d+)([+-])(%d+)([+-])(%d+)$")
 if not w then
-    w, h = GEOMETRY:match("^(%d+)x(%d+)$")          -- size only
+    w, h = geom:match("^(%d+)x(%d+)$")              -- size only
     sx, x, sy, y = "-", 40, "+", 60
 end
 w, h = tonumber(w) or 440, tonumber(h) or 440
@@ -18,7 +28,7 @@ local align = (sy == "-" and "bottom" or "top") .. "_" .. (sx == "-" and "right"
 conky.config = {
     own_window             = true,
     own_window_type        = 'normal',
-    own_window_hints       = 'undecorated,below,sticky,skip_taskbar,skip_pager',
+    own_window_hints       = 'undecorated,' .. (LAYER == 'below' and 'below' or 'above') .. ',sticky,skip_taskbar,skip_pager',
     own_window_class       = 'Conky',
     own_window_title       = 'regulateur',
     own_window_transparent = true,
@@ -33,7 +43,7 @@ conky.config = {
     gap_x          = tonumber(x),
     gap_y          = tonumber(y),
 
-    update_interval = 0.5,
+    update_interval = 0.2,   -- keeps the hand within 0.2 s of the tick sound
 
     draw_borders  = false,
     draw_outline  = false,
@@ -44,5 +54,7 @@ conky.config = {
     lua_load           = '~/.config/conky/regulateur/regulateur.lua',
     lua_draw_hook_post = 'draw_clock',
 }
+
+if monitor then conky.config.xinerama_head = tonumber(monitor) end
 
 conky.text = [[]]
